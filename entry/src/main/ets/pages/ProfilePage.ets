@@ -32,6 +32,26 @@ struct ProfilePage {
     auth.setUser(this.user)
   }
 
+  async packAvatar(uri: string): Promise<ArrayBuffer> {
+    const file: fileIo.File = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY)
+    try {
+      const source: image.ImageSource = image.createImageSource(file.fd)
+      try {
+        const packer: image.ImagePacker = image.createImagePacker()
+        try {
+          const options: image.PackingOption = { format: "image/jpeg", quality: 70 }
+          return await packer.packing(source, options)
+        } finally {
+          await packer.release()
+        }
+      } finally {
+        await source.release()
+      }
+    } finally {
+      await fileIo.close(file)
+    }
+  }
+
   async updateAvatar() {
     // 1. 选择相册照片
     // 选择照片配置
@@ -42,37 +62,45 @@ struct ProfilePage {
     const photoPicker = new photoAccessHelper.PhotoViewPicker()
     const photoResult = await photoPicker.select(photoSelectOptions)
     const uri = photoResult.photoUris[0]
+    if (!uri) {
+      return
+    }
     this.dialog.open()
-    // 2. 拷贝选择的图片到应用沙箱，并压缩
-    const originFile = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY)
-    // const filePath = getContext(this).cacheDir + '/' + file.name
-    // fileIo.copyFileSync(file.fd, filePath)
-    // fileIo.closeSync(file.fd)
-    // 压缩
-    const imageSource = image.createImageSource(originFile.fd)
-    const imagePacker = image.createImagePacker()
-    const arrayBuffer = await imagePacker.packing(imageSource, { format: "image/jpeg", quality: 70 })
-    const newFilePath = getContext(this).cacheDir + '/' + Date.now() + '.jpg'
-    const newFile = fileIo.openSync(newFilePath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE)
-    fileIo.writeSync(newFile.fd, arrayBuffer)
-    logger.debug('size', fileIo.statSync(newFile.fd).size.toString())
-    fileIo.closeSync(newFile.fd)
+    try {
+      // 2. 压缩图片并写入应用沙箱
+      const arrayBuffer: ArrayBuffer = await this.packAvatar(uri)
+      const name: string = Date.now() + '.jpg'
+      const path: string = getContext(this).cacheDir + '/' + name
+      const file: fileIo.File = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE)
+      try {
+        const written: number = await fileIo.write(file.fd, arrayBuffer)
+        if (written !== arrayBuffer.byteLength) {
+          throw new Error('Incomplete avatar write')
+        }
+      } finally {
+        await fileIo.close(file)
+      }
 
-    const formData = new FormData()
-    formData.append('file', `internal://cache/${newFile.name}`)
-    // 3. 提交数据
-    const url = await httpClient.request<string>({
-      url: 'userInfo/avatar',
-      method: 'post',
-      data: formData,
-      headers: { 'Content-Type': 'multipart/form-data' },
-      context: getContext(this)
-    })
-    const user = await httpClient.request<User>({ url: 'userInfo' })
-    this.user.avatar = user.avatar
-    auth.setUser(this.user)
-    promptAction.showToast({ message: '更新头像成功' })
-    this.dialog.close()
+      const formData: FormData = new FormData()
+      formData.append('file', `internal://cache/${name}`)
+      // 3. 提交数据
+      await httpClient.request<string>({
+        url: 'userInfo/avatar',
+        method: 'post',
+        data: formData,
+        headers: { 'Content-Type': 'multipart/form-data' },
+        context: getContext(this)
+      })
+      const user: User = await httpClient.request<User>({ url: 'userInfo' })
+      this.user.avatar = user.avatar
+      auth.setUser(this.user)
+      promptAction.showToast({ message: '更新头像成功' })
+    } catch (e) {
+      logger.error('updateAvatar', JSON.stringify(e))
+      promptAction.showToast({ message: '更新头像失败' })
+    } finally {
+      this.dialog.close()
+    }
   }
 
   build() {
